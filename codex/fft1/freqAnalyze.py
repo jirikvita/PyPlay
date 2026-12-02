@@ -102,17 +102,34 @@ def parse_args() -> argparse.Namespace:
 		default="razy",
 		help="Choose audio source profile (default: razy)",
 	)
+	parser.add_argument(
+		"--wave-seconds",
+		type=float,
+		default=1.0,
+		help="Waveform preview duration in seconds (default: 1.0)",
+	)
+	parser.add_argument(
+		"--double-freq-binning",
+		action=argparse.BooleanOptionalAction,
+		default=True,
+		help="Double frequency binning density (0.5 Hz bins). Use --no-double-freq-binning for 1 Hz bins.",
+	)
 	return parser.parse_args()
 
 
 def main() -> None:
 	args = parse_args()
 	source_name = args.source
+	wave_seconds = max(0.1, args.wave_seconds)
+	double_freq_binning = args.double_freq_binning
 	profile = SOURCE_PROFILES[source_name]
 	ref_freq = profile["ref_freq"]
 	formula = profile["formula"]
+	bin_width_hz = 0.5 if double_freq_binning else 1.0
 	print(f"Selected source profile: {source_name}")
 	print(f"Reference frequency ({formula}): {ref_freq:.6f} Hz")
+	print(f"Waveform preview duration: {wave_seconds:.3f} seconds")
+	print(f"Frequency bin width: {bin_width_hz:g} Hz")
 
 	script_dir = Path(__file__).resolve().parent
 	print(f"Resolving input file from directory: {script_dir}")
@@ -149,33 +166,53 @@ def main() -> None:
 	freqs = np.fft.rfftfreq(n, d=1.0 / sample_rate)
 	update_progress(5, total_fft_steps, "frequency bins")
 
-	# Build 1 Hz histogram of FFT magnitude.
-	print("Building 1 Hz histogram of transformed magnitude")
+	# Build configurable frequency histogram of FFT magnitude.
+	print(f"Building frequency histogram of transformed magnitude ({bin_width_hz:g} Hz bins)")
 	max_hz = int(np.ceil(freqs.max()))
-	bin_edges = np.arange(0, max_hz + 2, 1, dtype=np.float64)
+	bin_edges = np.arange(0.0, max_hz + bin_width_hz * 2, bin_width_hz, dtype=np.float64)
 	hist_magnitude, _ = np.histogram(freqs, bins=bin_edges, weights=log_magnitudes)
 	hz_centers = bin_edges[:-1]
 	update_progress(6, total_fft_steps, "done")
-	print(f"Histogram ready: {hist_magnitude.size} bins, max frequency {max_hz} Hz")
+	print(
+		f"Histogram ready: {hist_magnitude.size} bins, "
+		f"bin_width={bin_width_hz:g} Hz, max frequency {max_hz} Hz"
+	)
 
-	plt.figure(figsize=(12, 5))
-	plt.bar(hz_centers, hist_magnitude, width=1.0, align="edge", color="#3b82f6")
-	plt.axvline(
+	print("Preparing amplitude histogram and waveform preview")
+	wave_samples = min(n, int(wave_seconds * sample_rate))
+	time_axis_wave = np.arange(wave_samples) / sample_rate
+
+	fig, axes = plt.subplots(3, 1, figsize=(12, 12))
+
+	axes[0].bar(hz_centers, hist_magnitude, width=bin_width_hz, align="edge", color="#3b82f6")
+	axes[0].axvline(
 		ref_freq,
 		color="red",
 		linestyle="--",
 		linewidth=2,
 		label=f"Reference: {ref_freq:.2f} Hz",
 	)
-	plt.title(
-		f"1 Hz Frequency Histogram (log(1 + FFT Magnitude))\\n"
+	axes[0].set_title(
+		f"Frequency Histogram (log(1 + FFT Magnitude), bin={bin_width_hz:g} Hz)\\n"
 		f"{wav_path.name} | source={source_name} | {formula}"
 	)
-	plt.xlabel("Frequency (Hz)")
-	plt.ylabel("Summed log(1 + FFT Magnitude)")
-	plt.xlim(0, 5000)
-	plt.legend()
-	plt.tight_layout()
+	axes[0].set_xlabel("Frequency (Hz)")
+	axes[0].set_ylabel("Summed log(1 + FFT Magnitude)")
+	axes[0].set_xlim(0, 5000)
+	axes[0].legend()
+
+	axes[1].hist(signal, bins=200, color="#10b981", edgecolor="black", linewidth=0.2)
+	axes[1].set_title("Amplitude Histogram of WAV Signal")
+	axes[1].set_xlabel("Amplitude")
+	axes[1].set_ylabel("Count")
+
+	axes[2].plot(time_axis_wave, signal[:wave_samples], color="#f59e0b", linewidth=0.8)
+	axes[2].set_title(f"Waveform: First {wave_seconds:g} Seconds")
+	axes[2].set_xlabel("Time (s)")
+	axes[2].set_ylabel("Amplitude")
+	axes[2].set_xlim(0, wave_seconds)
+
+	fig.tight_layout()
 	print("Plotting is going on...")
 	plt.show()
 
